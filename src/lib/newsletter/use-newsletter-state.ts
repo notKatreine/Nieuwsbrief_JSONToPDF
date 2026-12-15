@@ -7,6 +7,9 @@ import {
   DEFAULT_CATEGORY_LABELS,
   DEFAULT_SECTIONS,
   syncCategoryLabels,
+  mergeCategoryLabel,
+  syncLabelPairs,
+  autoAddSections,
   type CategoryLabel,
   type Item,
   type Lang,
@@ -73,11 +76,19 @@ export function useNewsletterState() {
         setState({
           ...emptyState(),
           ...parsed,
+          // Always start from today's month/year so a new issue is dated correctly.
+          month: MONTHS[new Date().getMonth()] ?? parsed.month,
+          year: String(new Date().getFullYear()),
           headerNl: { ...DEFAULT_HEADER_NL, ...parsed.headerNl },
           headerEn: { ...DEFAULT_HEADER_EN, ...parsed.headerEn },
           categoryLabels:
             parsed.categoryLabels && parsed.categoryLabels.length > 0
-              ? parsed.categoryLabels
+              ? [
+                  ...parsed.categoryLabels,
+                  ...DEFAULT_CATEGORY_LABELS.filter(
+                    (d) => !parsed.categoryLabels.some((l) => l.key === d.key),
+                  ),
+                ]
               : DEFAULT_CATEGORY_LABELS.map((label) => ({ ...label })),
         });
       }
@@ -97,7 +108,13 @@ export function useNewsletterState() {
   }, [state, hydrated]);
 
   const setItems = useCallback((lang: Lang, items: Item[]) => {
-    commit((prev) => ({ ...prev, [lang]: items }) as NewsletterState);
+    commit((prev) => {
+      const next = { ...prev, [lang]: items } as NewsletterState;
+      const names = [...next.nl, ...next.en].flatMap((i) => [i.category, i.subcategory ?? ""]);
+      const categoryLabels = syncCategoryLabels(syncLabelPairs(prev.categoryLabels, next.nl, next.en), names);
+      const sections = autoAddSections(prev.sections, categoryLabels, [...next.nl, ...next.en]);
+      return { ...next, categoryLabels, sections };
+    });
   }, []);
 
   const updateItem = useCallback((lang: Lang, id: string, patch: Partial<Item>) => {
@@ -193,6 +210,13 @@ export function useNewsletterState() {
     commit((prev) => ({ ...prev, categoryLabels }));
   }, []);
 
+  const mergeLabel = useCallback((fromKey: string, intoKey?: string) => {
+    commit((prev) => {
+      const r = mergeCategoryLabel(prev.categoryLabels, prev.sections, fromKey, intoKey);
+      return { ...prev, categoryLabels: r.labels, sections: r.sections };
+    });
+  }, []);
+
   const setSections = useCallback((sections: NavSection[]) => {
     commit((prev) => ({ ...prev, sections }));
   }, []);
@@ -216,7 +240,8 @@ export function useNewsletterState() {
   useEffect(() => {
     if (!hydrated) return;
     setState((prev) => {
-      const next = syncCategoryLabels(prev.categoryLabels, allCategories);
+      const subs = [...prev.nl, ...prev.en].map((i) => i.subcategory ?? "");
+      const next = syncCategoryLabels(prev.categoryLabels, [...allCategories, ...subs]);
       return next === prev.categoryLabels ? prev : { ...prev, categoryLabels: next };
     });
   }, [hydrated, allCategories]);
@@ -235,6 +260,7 @@ export function useNewsletterState() {
     dismissAllFindings,
     setCategoryLabels,
     setSections,
+    mergeLabel,
     patch,
     reset,
     loadSample,

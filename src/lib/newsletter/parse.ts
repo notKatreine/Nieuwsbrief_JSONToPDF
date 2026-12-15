@@ -54,6 +54,10 @@ export function parseItems(json: unknown, lang: Lang): Item[] {
       deadline: pick(row, ["deadline", "sluitingsdatum", "closingdate", "date"]) ?? "",
       url: pick(row, ["url", "link", "website"]) ?? "",
       included: true,
+      ...(() => {
+        const sub = pick(row, ["subcategorie", "subcategory", "sublabel", "subcategory_nl"]) ?? "";
+        return sub && !/^(none|null|-)$/i.test(sub) ? { subcategory: sub } : {};
+      })(),
     };
   });
 }

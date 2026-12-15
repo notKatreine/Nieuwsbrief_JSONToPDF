@@ -1,4 +1,4 @@
-import { MONTHS_EN, categoryKeyOf, categoryLabelFor } from "./types";
+import { MISC_KEY, MONTHS_EN, categoryKeyOf, categoryLabelFor, sectionMatchesCategory } from "./types";
 import type { CategoryLabel, Item, Lang, NavSection, NewsletterState } from "./types";
 
 /* ------------------------------------------------------------------ *
@@ -36,7 +36,12 @@ export interface SectionGroup {
   items: Item[];
 }
 
-export function groupBySection(items: Item[], sections: NavSection[], lang: Lang): SectionGroup[] {
+export function groupBySection(
+  items: Item[],
+  sections: NavSection[],
+  lang: Lang,
+  labels: CategoryLabel[] = [],
+): SectionGroup[] {
   const live = items.filter((item) => item.included);
   const used = new Set<string>();
   const groups: SectionGroup[] = [];
@@ -44,9 +49,7 @@ export function groupBySection(items: Item[], sections: NavSection[], lang: Lang
   for (const section of sections) {
     const matched = live.filter((item) => {
       if (used.has(item.id)) return false;
-      return section.categories.some(
-        (category) => category.toLowerCase() === item.category.toLowerCase(),
-      );
+      return sectionMatchesCategory(section, item.category, labels);
     });
     matched.forEach((item) => used.add(item.id));
     if (matched.length > 0) {
@@ -120,6 +123,8 @@ function groupCategories(group: SectionGroup): string[] {
     seen.add(key);
     present.push(category);
   };
+  const names = [group.section.labelNl, group.section.labelEn].map((n) => n.trim().toLowerCase());
+  for (const item of group.items) if (names.includes(item.category.trim().toLowerCase())) push(item.category);
   for (const configured of group.section.categories) {
     if (group.items.some((item) => item.category.toLowerCase() === configured.toLowerCase())) {
       push(configured);
@@ -127,6 +132,57 @@ function groupCategories(group: SectionGroup): string[] {
   }
   for (const item of group.items) push(item.category);
   return present;
+}
+
+interface Bucket {
+  key: string;
+  /** Raw name to look up in the label pairs; null means no subheading. */
+  name: string | null;
+  items: Item[];
+}
+
+/** Split a section into its subheading groups, in print order. */
+export function sectionBuckets(group: SectionGroup, labels: CategoryLabel[]): Bucket[] {
+  if (group.items.some((item) => item.subcategory?.trim())) {
+    const buckets: Bucket[] = [];
+    const rest: Item[] = [];
+    for (const item of group.items) {
+      const sub = item.subcategory?.trim();
+      if (!sub) {
+        rest.push(item);
+        continue;
+      }
+      const key = categoryKeyOf(labels, sub);
+      const bucket = buckets.find((b) => b.key === key);
+      if (bucket) bucket.items.push(item);
+      else buckets.push({ key, name: sub, items: [item] });
+    }
+    if (rest.length) {
+      const misc = labels.find((l) => l.key === MISC_KEY);
+      buckets.push({ key: MISC_KEY, name: misc?.labelNl ?? "Diversen", items: rest });
+    }
+    return buckets;
+  }
+
+  const categories = groupCategories(group);
+  const sectionNames = [group.section.labelNl, group.section.labelEn, group.label].map((n) =>
+    n.trim().toLowerCase(),
+  );
+  const showSubtitles =
+    categories.length > 1 ||
+    (categories.length === 1 &&
+      !sectionNames.includes(categoryLabelFor(labels, categories[0], "nl").trim().toLowerCase()) &&
+      !sectionNames.includes(categoryLabelFor(labels, categories[0], "en").trim().toLowerCase()));
+  const buckets: Bucket[] = [];
+  for (const category of categories) {
+    const key = categoryKeyOf(labels, category);
+    if (buckets.some((b) => b.key === key)) continue;
+    const items = group.items.filter((item) => categoryKeyOf(labels, item.category) === key);
+    const isSectionName = sectionNames.includes(category.trim().toLowerCase());
+    buckets.push({ key, name: showSubtitles && !isSectionName ? category : null, items });
+  }
+  // Untitled groups print first, directly under the section heading.
+  return [...buckets.filter((b) => !b.name), ...buckets.filter((b) => b.name)];
 }
 
 function toBlocks(groups: SectionGroup[], lang: Lang, labels: CategoryLabel[]): Block[] {
@@ -138,31 +194,25 @@ function toBlocks(groups: SectionGroup[], lang: Lang, labels: CategoryLabel[]): 
       label: group.label.toUpperCase(),
       destination: destSection(group.section.id, lang),
     });
-    const categories = groupCategories(group);
-    const showSubtitles = categories.length > 1;
-    const seen = new Set<string>();
-    for (const item of group.items) {
-      const key = categoryKeyOf(labels, item.category);
-      const first = !seen.has(key);
-      seen.add(key);
-      const destination = destCategory(group.section.id, key, lang);
-      if (first && showSubtitles) {
-        blocks.push({
-          kind: "subtitle",
-          height: 20,
-          label: categoryLabelFor(labels, item.category, lang),
-          destination,
-        });
-        blocks.push({ kind: "item", height: itemHeight(item), item, lang });
-      } else {
+    for (const bucket of sectionBuckets(group, labels)) {
+      const destination = destCategory(group.section.id, bucket.key, lang);
+      bucket.items.forEach((item, index) => {
+        if (index === 0 && bucket.name) {
+          blocks.push({
+            kind: "subtitle",
+            height: 20,
+            label: categoryLabelFor(labels, bucket.name, lang),
+            destination,
+          });
+        }
         blocks.push({
           kind: "item",
           height: itemHeight(item),
           item,
           lang,
-          anchor: first ? destination : undefined,
+          anchor: index === 0 && !bucket.name ? destination : undefined,
         });
-      }
+      });
     }
   }
   return blocks;
@@ -363,24 +413,11 @@ function renderCover(
       .reduce((total, line) => total + Math.max(1, Math.ceil(line.length / perLine)) + 0.3, 0);
   };
 
-  // Navigator: collect entries, then wrap them into explicit lines so the
+  // Navigator: one entry per navigator label only (sublabels stay inside the PDF). Collect entries, then wrap them into explicit lines so the
   // measured height always matches what is rendered.
   const entries: { text: string; destination: string }[] = [];
   groups.forEach((group) => {
     entries.push({ text: group.label, destination: destSection(group.section.id, lang) });
-    const categories = groupCategories(group);
-    if (categories.length > 1) {
-      categories.forEach((category) =>
-        entries.push({
-          text: categoryLabelFor(state.categoryLabels, category, lang),
-          destination: destCategory(
-            group.section.id,
-            categoryKeyOf(state.categoryLabels, category),
-            lang,
-          ),
-        }),
-      );
-    }
   });
 
   const NAV_CHAR_W = CHAR_W * (9.5 / 9) * 1.18 * 1.06; // bold glyphs run wider
@@ -552,8 +589,8 @@ export interface BuiltDocument {
 }
 
 export function buildDocument(state: NewsletterState, assets: BuildAssets): BuiltDocument {
-  const nlGroups = groupBySection(state.nl, state.sections, "nl");
-  const enGroups = groupBySection(state.en, state.sections, "en");
+  const nlGroups = groupBySection(state.nl, state.sections, "nl", state.categoryLabels);
+  const enGroups = groupBySection(state.en, state.sections, "en", state.categoryLabels);
   const labels = state.categoryLabels ?? [];
   const nlPages = packPages(toBlocks(nlGroups, "nl", labels));
   const enPages = packPages(toBlocks(enGroups, "en", labels));

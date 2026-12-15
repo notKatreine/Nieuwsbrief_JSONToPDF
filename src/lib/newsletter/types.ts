@@ -27,6 +27,8 @@ export interface Item {
   deadline: string;
   url: string;
   included: boolean;
+  /** Optional sublabel, printed as a subheading inside the section. */
+  subcategory?: string;
 }
 
 /** A navigator entry maps one label to one or more source categories. */
@@ -122,6 +124,8 @@ export interface CategoryLabel {
   key: string;
   labelNl: string;
   labelEn: string;
+  /** Other names merged into this label (e.g. after a merge in the editor). */
+  aliases?: string[];
 }
 
 export const DEFAULT_CATEGORY_LABELS: CategoryLabel[] = [
@@ -132,7 +136,11 @@ export const DEFAULT_CATEGORY_LABELS: CategoryLabel[] = [
   { key: "internationaal", labelNl: "Internationaal", labelEn: "International" },
   { key: "overige", labelNl: "Overige", labelEn: "Other" },
   { key: "intern", labelNl: "Intern", labelEn: "Internal" },
+  { key: "diversen", labelNl: "Diversen", labelEn: "Miscellaneous" },
 ];
+
+/** Label key used for items without a sublabel in a section that has sublabels. */
+export const MISC_KEY = "diversen";
 
 /** Extra spellings that should resolve to an existing category key. */
 const CATEGORY_KEY_HINTS: Record<string, string> = {
@@ -155,7 +163,8 @@ export function categoryKeyOf(labels: CategoryLabel[], category: string): string
     (label) =>
       label.labelNl.trim().toLowerCase() === needle ||
       label.labelEn.trim().toLowerCase() === needle ||
-      label.key === needle,
+      label.key === needle ||
+      (label.aliases ?? []).some((a) => a.trim().toLowerCase() === needle),
   );
   if (match) return match.key;
   return CATEGORY_KEY_HINTS[needle] ?? categorySlug(category);
@@ -189,4 +198,119 @@ export function syncCategoryLabels(
     next.push({ key, labelNl: name, labelEn: name });
   }
   return next;
+}
+
+/** True when an item category belongs to the given navigator section. */
+export function sectionMatchesCategory(
+  section: NavSection,
+  category: string,
+  labels: CategoryLabel[] = [],
+): boolean {
+  const needle = category.trim().toLowerCase();
+  if (!needle) return false;
+  if (
+    section.labelNl.trim().toLowerCase() === needle ||
+    section.labelEn.trim().toLowerCase() === needle
+  )
+    return true;
+  const key = categoryKeyOf(labels, category);
+  return section.categories.some(
+    (c) => c.trim().toLowerCase() === needle || categoryKeyOf(labels, c) === key,
+  );
+}
+
+/**
+ * Pair Dutch and English names by item position (both files list the same
+ * items in the same order) so "Prijzen" and "Awards" share one label.
+ */
+export function syncLabelPairs(labels: CategoryLabel[], nl: Item[], en: Item[]): CategoryLabel[] {
+  let next = labels.map((l) => ({ ...l }));
+  const known = (name: string) => {
+    const key = categoryKeyOf(next, name);
+    return next.find((l) => l.key === key);
+  };
+  const pair = (nlName?: string, enName?: string) => {
+    const a = nlName?.trim() ?? "";
+    const b = enName?.trim() ?? "";
+    if (!a || !b) return;
+    const la = known(a);
+    const lb = known(b);
+    if (la && lb) return;
+    if (!la && !lb) {
+      next = [...next, { key: categorySlug(a), labelNl: a, labelEn: b }];
+    } else if (la && !lb && la.labelEn === la.labelNl) {
+      la.labelEn = b;
+    } else if (lb && !la && lb.labelNl === lb.labelEn) {
+      lb.labelNl = a;
+    }
+  };
+  const n = Math.min(nl.length, en.length);
+  for (let i = 0; i < n; i++) {
+    pair(nl[i].category, en[i].category);
+    pair(nl[i].subcategory, en[i].subcategory);
+  }
+  return next;
+}
+
+/** Add a navigator entry for every item label no entry covers yet. */
+export function autoAddSections(
+  sections: NavSection[],
+  labels: CategoryLabel[],
+  items: Item[],
+): NavSection[] {
+  let next = sections.map((section) => {
+    if (!section.id.startsWith("sec-auto-")) return section;
+    const label = labels.find((l) => `sec-auto-${l.key}` === section.id);
+    if (!label || section.labelEn !== section.labelNl) return section;
+    return { ...section, labelNl: label.labelNl, labelEn: label.labelEn, categories: [...new Set([label.labelNl, label.labelEn])] };
+  });
+  for (const item of items) {
+    const name = item.category.trim();
+    if (!name || next.some((s) => sectionMatchesCategory(s, name, labels))) continue;
+    const key = categoryKeyOf(labels, name);
+    const label = labels.find((l) => l.key === key);
+    const nlName = label?.labelNl || name;
+    const enName = label?.labelEn || name;
+    next = [
+      ...next,
+      { id: `sec-auto-${key}`, labelNl: nlName, labelEn: enName, categories: [...new Set([nlName, enName])] },
+    ];
+  }
+  return next;
+}
+
+/** Remove a label; when merged, its names become aliases of the target label. */
+export function mergeCategoryLabel(
+  labels: CategoryLabel[],
+  sections: NavSection[],
+  fromKey: string,
+  intoKey?: string,
+): { labels: CategoryLabel[]; sections: NavSection[] } {
+  const from = labels.find((l) => l.key === fromKey);
+  const into = intoKey ? labels.find((l) => l.key === intoKey) : undefined;
+  if (!from) return { labels, sections };
+  const oldNames = new Set(
+    [from.labelNl, from.labelEn, from.key, ...(from.aliases ?? [])].map((n) => n.trim().toLowerCase()),
+  );
+  const nextLabels = labels
+    .filter((l) => l.key !== fromKey)
+    .map((l) =>
+      into && l.key === into.key
+        ? {
+            ...l,
+            aliases: [...new Set([...(l.aliases ?? []), from.labelNl, from.labelEn, ...(from.aliases ?? [])])],
+          }
+        : l,
+    );
+  if (!into) return { labels: nextLabels, sections };
+  const nextSections = sections
+    .filter((s) => s.id !== `sec-auto-${fromKey}`)
+    .map((s) => {
+      if (!s.categories.some((c) => oldNames.has(c.trim().toLowerCase()))) return s;
+      const cats = s.categories.flatMap((c) =>
+        oldNames.has(c.trim().toLowerCase()) ? [into.labelNl, into.labelEn] : [c],
+      );
+      return { ...s, categories: [...new Set(cats)] };
+    });
+  return { labels: nextLabels, sections: nextSections };
 }

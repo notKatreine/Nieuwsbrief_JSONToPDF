@@ -3,15 +3,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import type { NavSection } from "@/lib/newsletter/types";
+import { categoryKeyOf, categoryLabelFor, type CategoryLabel, type NavSection } from "@/lib/newsletter/types";
 
 interface Props {
   sections: NavSection[];
   allCategories: string[];
+  categoryLabels: CategoryLabel[];
   onChange: (sections: NavSection[]) => void;
 }
 
-export function SectionNavigatorEditor({ sections, allCategories, onChange }: Props) {
+export function SectionNavigatorEditor({ sections, allCategories, categoryLabels, onChange }: Props) {
   const update = (id: string, patch: Partial<NavSection>) =>
     onChange(sections.map((section) => (section.id === id ? { ...section, ...patch } : section)));
 
@@ -23,12 +24,23 @@ export function SectionNavigatorEditor({ sections, allCategories, onChange }: Pr
     onChange(next);
   };
 
+  const keyOf = (name: string) => categoryKeyOf(categoryLabels, name);
+
+  // One chip per label pair, not one per spelling (NL and EN names share a pair).
+  const chips: string[] = [];
+  for (const name of allCategories) {
+    if (!chips.some((c) => keyOf(c) === keyOf(name))) chips.push(name);
+  }
+
   const toggleCategory = (section: NavSection, category: string) => {
-    const has = section.categories.some((c) => c.toLowerCase() === category.toLowerCase());
+    const key = keyOf(category);
+    const has = section.categories.some((c) => keyOf(c) === key);
+    const label = categoryLabels.find((l) => l.key === key);
+    const names = [...new Set([category, label?.labelNl, label?.labelEn].filter(Boolean) as string[])];
     update(section.id, {
       categories: has
-        ? section.categories.filter((c) => c.toLowerCase() !== category.toLowerCase())
-        : [...section.categories, category],
+        ? section.categories.filter((c) => keyOf(c) !== key)
+        : [...section.categories, ...names],
     });
   };
 
@@ -115,14 +127,16 @@ export function SectionNavigatorEditor({ sections, allCategories, onChange }: Pr
                   Load your JSON files to pick categories.
                 </span>
               ) : (
-                allCategories.map((category) => {
-                  const active = section.categories.some(
-                    (c) => c.toLowerCase() === category.toLowerCase(),
-                  );
+                chips.map((category) => {
+                  const active = section.categories.some((c) => keyOf(c) === keyOf(category));
                   return (
                     <button key={category} type="button" onClick={() => toggleCategory(section, category)}>
                       <Badge variant={active ? "default" : "outline"} className="cursor-pointer">
-                        {category}
+                        {(() => {
+                          const nl = categoryLabelFor(categoryLabels, category, "nl");
+                          const en = categoryLabelFor(categoryLabels, category, "en");
+                          return nl === en ? nl : `${nl} / ${en}`;
+                        })()}
                       </Badge>
                     </button>
                   );

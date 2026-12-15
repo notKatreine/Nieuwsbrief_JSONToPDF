@@ -68,6 +68,7 @@ function NewsletterBuilder() {
     dismissAllFindings,
     setCategoryLabels,
     setSections,
+    mergeLabel,
     patch,
     reset,
     loadSample,
@@ -76,6 +77,7 @@ function NewsletterBuilder() {
   const [lang, setLang] = useState<Lang>("nl");
   const [openNl, setOpenNl] = useState<string[]>([]);
   const [openEn, setOpenEn] = useState<string[]>([]);
+  const [itemsOpen, setItemsOpen] = useState(false);
   const [pendingErrors, setPendingErrors] = useState<Finding[] | null>(null);
 
   const hasContent = state.nl.length > 0 || state.en.length > 0;
@@ -99,23 +101,26 @@ function NewsletterBuilder() {
 
   const jumpToItem = (target: Lang, itemId: string) => {
     setLang(target);
+    setItemsOpen(true);
     const setOpen = target === "nl" ? setOpenNl : setOpenEn;
     setOpen((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
-    window.requestAnimationFrame(() => {
+    // The items panel needs a beat to unfold before the field has a position.
+    window.setTimeout(() => {
       document.getElementById(`${itemId}-title`)?.scrollIntoView({ block: "center" });
       document.getElementById(`${itemId}-title`)?.focus();
-    });
+    }, 80);
   };
 
   const handleAddItem = () => {
     const fallback = state.sections[0]?.categories[0] ?? "Nieuws";
     const id = addItem(lang, fallback);
+    setItemsOpen(true);
     const setOpen = lang === "nl" ? setOpenNl : setOpenEn;
     setOpen((prev) => [...prev, id]);
-    window.requestAnimationFrame(() => {
+    window.setTimeout(() => {
       document.getElementById(`${id}-title`)?.scrollIntoView({ block: "center" });
       document.getElementById(`${id}-title`)?.focus();
-    });
+    }, 80);
   };
 
   const handleCopyToOther = (from: Lang, id: string) => {
@@ -314,19 +319,20 @@ function NewsletterBuilder() {
             <SectionNavigatorEditor
               sections={state.sections}
               allCategories={allCategories}
+              categoryLabels={state.categoryLabels}
               onChange={setSections}
             />
 
             <div className="mt-4 rounded-lg border border-border bg-muted/40 p-3">
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Category labels
-              </h3>
               <CategoryLabelEditor
                 labels={state.categoryLabels}
+                sections={state.sections}
+                items={[...state.nl, ...state.en]}
                 usedKeys={allCategories.map((category) =>
                   categoryKeyOf(state.categoryLabels, category),
                 )}
                 onChange={setCategoryLabels}
+                onMerge={mergeLabel}
               />
             </div>
           </Panel>
@@ -334,6 +340,14 @@ function NewsletterBuilder() {
           <Panel
             step="4"
             title="Items"
+            collapsible
+            open={itemsOpen}
+            onOpenChange={setItemsOpen}
+            summary={
+              itemsOpen
+                ? undefined
+                : `${state.nl.length} Dutch · ${state.en.length} English — click to edit`
+            }
             action={
               <Button variant="outline" size="sm" onClick={handleAddItem}>
                 <Plus className="mr-1.5 h-4 w-4" /> Add item

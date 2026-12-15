@@ -1,4 +1,4 @@
-import type { Item, Lang, NavSection, NewsletterState } from "./types";
+import { sectionMatchesCategory, type CategoryLabel, type Item, type Lang, type NavSection, type NewsletterState } from "./types";
 
 export type Severity = "error" | "warning";
 
@@ -30,11 +30,8 @@ function isRecognisableDeadline(value: string): boolean {
   return false;
 }
 
-function sectionFor(category: string, sections: NavSection[]): NavSection | undefined {
-  const needle = category.trim().toLowerCase();
-  return sections.find((section) =>
-    section.categories.some((entry) => entry.trim().toLowerCase() === needle),
-  );
+function sectionFor(category: string, sections: NavSection[], labels: CategoryLabel[]): NavSection | undefined {
+  return sections.find((section) => sectionMatchesCategory(section, category, labels));
 }
 
 const langLabel = (lang: Lang) => (lang === "nl" ? "Dutch" : "English");
@@ -43,7 +40,7 @@ function itemLabel(item: Item, index: number): string {
   return item.title.trim() ? `"${item.title.trim().slice(0, 60)}"` : `item ${index + 1}`;
 }
 
-function checkList(items: Item[], lang: Lang, sections: NavSection[]): Finding[] {
+function checkList(items: Item[], lang: Lang, sections: NavSection[], labels: CategoryLabel[] = []): Finding[] {
   const findings: Finding[] = [];
   const included = items.filter((item) => item.included);
 
@@ -82,7 +79,7 @@ function checkList(items: Item[], lang: Lang, sections: NavSection[]): Finding[]
       add(item, "no-title", "error", `${langLabel(lang)} item ${index + 1} has no title.`);
     }
 
-    if (!sectionFor(item.category, sections)) {
+    if (!sectionFor(item.category, sections, labels)) {
       add(
         item,
         "no-section",
@@ -175,8 +172,8 @@ function checkList(items: Item[], lang: Lang, sections: NavSection[]): Finding[]
 
 export function validateNewsletter(state: NewsletterState): Finding[] {
   const findings = [
-    ...checkList(state.nl, "nl", state.sections),
-    ...checkList(state.en, "en", state.sections),
+    ...checkList(state.nl, "nl", state.sections, state.categoryLabels),
+    ...checkList(state.en, "en", state.sections, state.categoryLabels),
   ];
 
   const nlCount = state.nl.filter((item) => item.included).length;
